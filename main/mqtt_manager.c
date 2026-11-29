@@ -216,11 +216,27 @@ static void publish_one_entity(const sy_entity_t *e)
         char tpl[96];
         if (entity_is_bool(e)) {
             /* binary_sensor / switch：state 里是 true/false，HA 要 ON/OFF */
-            snprintf(tpl, sizeof(tpl), "{%% 'ON' if value_json.%s else 'OFF' %%}", e->field);
+            snprintf(tpl, sizeof(tpl), "{{ 'ON' if value_json.%s else 'OFF' }}", e->field);
             cJSON_AddStringToObject(cfg, "payload_on", "ON");
             cJSON_AddStringToObject(cfg, "payload_off", "OFF");
         } else {
-            snprintf(tpl, sizeof(tpl), "{%% value_json.%s %%}", e->field);
+            snprintf(tpl, sizeof(tpl), "{{ value_json.%s }}", e->field);
+        }
+        /* 自检：Jinja 的**输出表达式**必须写成 {{ ... }}。
+         *
+         * 这里踩过一次坑：printf 里只有 % 需要转义成 %%，{} 是普通字符。曾经顺手
+         * 把花括号也"转义"成 {%% ... %%}，实际输出 {% ... %} —— 那是 Jinja 的
+         * 语句块语法，HA 解析直接失败，整条 discovery 被丢弃，实体全部不可用。
+         * 而且坏配置是 retained 的，HA 不重启就不报错，能潜伏好几天。
+         * 与其等 HA 报错，不如发之前先自己看一眼。 */
+        {
+            const size_t n = strlen(tpl);
+            if (n < 4 || tpl[0] != '{' || tpl[1] != '{' ||
+                tpl[n - 2] != '}' || tpl[n - 1] != '}') {
+                ESP_LOGE(TAG, "模板格式错误（必须是 {{ ... }}）: %s", tpl);
+                cJSON_Delete(cfg);   /* 宁可不发这个实体，也不发坏配置 */
+                return;
+            }
         }
         cJSON_AddStringToObject(cfg, "value_template", tpl);
     }
